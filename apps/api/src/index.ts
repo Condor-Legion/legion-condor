@@ -9,7 +9,11 @@ import { rosterRouter } from "./routes/roster";
 import { importRouter } from "./routes/import";
 import { statsRouter } from "./routes/stats";
 import { auditRouter } from "./routes/audit";
-import { discordRouter } from "./routes/discord";
+import {
+  ANNOUNCEMENT_BODY_LIMIT,
+  discordRouter,
+  requireBotOrAdmin,
+} from "./routes/discord";
 import { ticketsRouter } from "./routes/tickets";
 import { tanksRouter } from "./routes/tanks";
 import { createSocketServer } from "./socket";
@@ -31,8 +35,14 @@ app.use(
   }),
 );
 app.use(cookieParser());
-app.use(express.json({ limit: "2mb" }));
 app.use(defaultRateLimit);
+// Los anuncios programados traen los adjuntos en base64: se autentica antes de leer un body grande.
+app.post(
+  "/api/discord/announcements",
+  requireBotOrAdmin,
+  express.json({ limit: ANNOUNCEMENT_BODY_LIMIT }),
+);
+app.use(express.json({ limit: "2mb" }));
 
 app.use(
   "/api/auth",

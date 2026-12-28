@@ -244,6 +244,23 @@ const commands = [
         )
         .setRequired(false),
     ),
+  new SlashCommandBuilder()
+    .setName("anuncios-programados")
+    .setDescription("Muestra los anuncios programados. Solo administradores.")
+    .setDefaultMemberPermissions(0n)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName("borrar-anuncio")
+    .setDescription("Borra un anuncio programado. Solo administradores.")
+    .setDefaultMemberPermissions(0n)
+    .setDMPermission(false)
+    .addStringOption((o) =>
+      o
+        .setName("anuncio")
+        .setDescription("Anuncio a borrar: elegilo de la lista.")
+        .setAutocomplete(true)
+        .setRequired(true),
+    ),
 ].map((command) => command.toJSON());
 
 export async function registerCommands(

@@ -20,6 +20,11 @@ import {
   handleTemporaryRolePageButton,
   handleTestBirthday
 } from "../commands/handlers";
+import {
+  handleAnnouncementAutocomplete,
+  handleDeleteAnnouncement,
+  handleListAnnouncements
+} from "../commands/announcements";
 import { parseBirthdayButtonCustomId } from "../lib/birthdayButtons";
 import {
   handleSurveyContinue,
@@ -78,6 +83,13 @@ async function runLoggedInteraction(
 
 export function setupInteractionCreateEvent(client: Client): void {
   client.on(Events.InteractionCreate, async (interaction) => {
+    if (interaction.isAutocomplete()) {
+      if (interaction.commandName === "borrar-anuncio") {
+        await handleAnnouncementAutocomplete(interaction, client);
+      }
+      return;
+    }
+
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === "sync-miembros") {
         await runLoggedInteraction({
@@ -207,6 +219,26 @@ export function setupInteractionCreateEvent(client: Client): void {
           channelId: interaction.channelId,
           userId: interaction.user.id,
         }, async () => handleAnunciar(interaction, client));
+        return;
+      }
+      if (interaction.commandName === "anuncios-programados") {
+        await runLoggedInteraction({
+          kind: "chat_command",
+          commandName: interaction.commandName,
+          guildId: interaction.guildId ?? null,
+          channelId: interaction.channelId,
+          userId: interaction.user.id,
+        }, async () => handleListAnnouncements(interaction));
+        return;
+      }
+      if (interaction.commandName === "borrar-anuncio") {
+        await runLoggedInteraction({
+          kind: "chat_command",
+          commandName: interaction.commandName,
+          guildId: interaction.guildId ?? null,
+          channelId: interaction.channelId,
+          userId: interaction.user.id,
+        }, async () => handleDeleteAnnouncement(interaction));
         return;
       }
       if (interaction.commandName === "ver-rol") {

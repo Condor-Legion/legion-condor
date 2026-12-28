@@ -56,12 +56,25 @@ const birthdaysByDateQuerySchema = z.object({
   day: z.coerce.number().int().min(1).max(31),
 });
 
+/** Alcanza para 25 MB de adjuntos codificados en base64. */
+export const ANNOUNCEMENT_BODY_LIMIT = "35mb";
+
+const announcementAttachmentsInclude = {
+  attachments: {
+    select: { id: true, name: true },
+    orderBy: { position: "asc" },
+  },
+} as const;
+
 const createAnnouncementSchema = z.object({
   guildId: z.string(),
   channelId: z.string(),
   content: z.string().max(2000).default(""),
   embedsJson: z.string().nullable().optional(),
-  attachmentUrlsJson: z.string().nullable().optional(), // JSON array of { url, name }
+  attachments: z
+    .array(z.object({ name: z.string().min(1), dataBase64: z.string().min(1) }))
+    .max(10)
+    .default([]),
   scheduledAt: z.string().datetime(),
   recurrenceDays: z.string().nullable().optional(), // "0,1,2" = Dom,Lun,Mar
   createdById: z.string().optional(),
@@ -113,7 +126,7 @@ function parseBirthdayDate(value: string): Date | null {
   return parsed;
 }
 
-async function requireBotOrAdmin(
+export async function requireBotOrAdmin(
   req: import("express").Request,
   res: import("express").Response,
   next: import("express").NextFunction,
@@ -428,13 +441,33 @@ discordRouter.post("/announcements", requireBotOrAdmin, async (req, res) => {
       channelId: data.channelId,
       content: data.content,
       embedsJson: data.embedsJson ?? null,
-      attachmentUrlsJson: data.attachmentUrlsJson ?? null,
       scheduledAt: new Date(data.scheduledAt),
       recurrenceDays: data.recurrenceDays ?? null,
       createdById: data.createdById ?? null,
+      attachments: {
+        create: data.attachments.map((attachment, position) => ({
+          position,
+          name: attachment.name,
+          data: Buffer.from(attachment.dataBase64, "base64"),
+        })),
+      },
     },
+    include: announcementAttachmentsInclude,
   });
   return res.status(201).json(created);
+});
+
+discordRouter.get("/announcements", requireBotOrAdmin, async (req, res) => {
+  const guildId = typeof req.query.guildId === "string" ? req.query.guildId : null;
+  if (!guildId) {
+    return res.status(400).json({ error: "guildId is required" });
+  }
+  const announcements = await prisma.scheduledAnnouncement.findMany({
+    where: { guildId },
+    orderBy: { scheduledAt: "asc" },
+    include: announcementAttachmentsInclude,
+  });
+  return res.json(announcements);
 });
 
 discordRouter.get("/announcements/due", requireBotOrAdmin, async (_req, res) => {
@@ -442,8 +475,17 @@ discordRouter.get("/announcements/due", requireBotOrAdmin, async (_req, res) => 
   const due = await prisma.scheduledAnnouncement.findMany({
     where: { scheduledAt: { lte: now } },
     orderBy: { scheduledAt: "asc" },
+    include: announcementAttachmentsInclude,
   });
   return res.json(due);
+});
+
+discordRouter.get("/announcements/attachments/:id", requireBotOrAdmin, async (req, res) => {
+  const attachment = await prisma.scheduledAnnouncementAttachment.findUnique({
+    where: { id: req.params.id },
+  });
+  if (!attachment) return res.status(404).json({ error: "Not found" });
+  return res.type("application/octet-stream").send(Buffer.from(attachment.data));
 });
 
 discordRouter.patch("/announcements/:id", requireBotOrAdmin, async (req, res) => {
@@ -460,7 +502,11 @@ discordRouter.patch("/announcements/:id", requireBotOrAdmin, async (req, res) =>
 });
 
 discordRouter.delete("/announcements/:id", requireBotOrAdmin, async (req, res) => {
-  await prisma.scheduledAnnouncement.delete({ where: { id: req.params.id } });
+  const guildId = typeof req.query.guildId === "string" ? req.query.guildId : undefined;
+  const { count } = await prisma.scheduledAnnouncement.deleteMany({
+    where: { id: req.params.id, ...(guildId ? { guildId } : {}) },
+  });
+  if (count === 0) return res.status(404).json({ error: "Not found" });
   return res.status(204).send();
 });
 
