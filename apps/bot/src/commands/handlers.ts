@@ -16,10 +16,14 @@ import {
 } from "discord.js";
 import { config } from "../config";
 import { log } from "../logger";
+import { AttachmentCopyError, copyMessageAttachments } from "../lib/announcementAttachments";
+import { createAnnouncement } from "../lib/announcementsApi";
+import { getDayInGmt3 } from "../lib/announcementSchedule";
 import { renderBirthdayAnnouncementMessage } from "../lib/birthdayAnnouncementMessage";
 import type { BirthdayButtonPayload } from "../lib/birthdayButtons";
 import { syncMembers, syncRoster } from "../lib/sync";
 import { buildSetupActionRow } from "../tickets";
+import { confirmIfSlotTaken } from "./announcements";
 
 const GMT3 = "-03:00";
 const GULAG_PAGE_SIZE = 20;
@@ -346,7 +350,7 @@ function nextScheduledAt(
       "-" +
       d2.getDate().toString().padStart(2, "0");
     const candidate = new Date(`${dateStr}T${timePart}${GMT3}`);
-    const dayOfWeek = candidate.getUTCDay();
+    const dayOfWeek = getDayInGmt3(candidate);
     if (!days.includes(dayOfWeek)) continue;
     if (fromDate && dateStr < fromDate) continue;
     if (candidate.getTime() > now.getTime()) return candidate;
@@ -2199,9 +2203,6 @@ export async function handleAnunciar(
   const embedsToSend = embedsToCopy(sourceMessage);
   const embedsJson =
     embedsToSend.length > 0 ? JSON.stringify(embedsToSend) : null;
-  const attachmentUrlsForStorage = [...sourceMessage.attachments.values()].map(
-    (a) => ({ url: a.url, name: a.name ?? "attachment" })
-  );
 
   const targetChannel: TextBasedChannel =
     canalOption && "send" in canalOption && typeof canalOption.send === "function"
@@ -2225,7 +2226,9 @@ export async function handleAnunciar(
         content?: string;
         embeds?: unknown[];
         files?: AttachmentBuilder[];
-      } = {};
+        nonce: string;
+        enforceNonce: boolean;
+      } = { nonce: interaction.id, enforceNonce: true };
       if (content) payload.content = content;
       if (embedsToSend.length > 0) payload.embeds = embedsToSend;
       if (files.length > 0) payload.files = files;
@@ -2293,31 +2296,31 @@ export async function handleAnunciar(
   }
 
   try {
-    const res = await fetch(`${config.apiUrl}/api/discord/announcements`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-bot-api-key": config.botApiKey,
-      },
-      body: JSON.stringify({
-        guildId: interaction.guildId,
-        channelId: targetChannelId,
-        content,
-        embedsJson,
-        attachmentUrlsJson:
-          attachmentUrlsForStorage.length > 0
-            ? JSON.stringify(attachmentUrlsForStorage)
-            : null,
-        scheduledAt: scheduledAt.toISOString(),
-        recurrenceDays,
-        createdById: interaction.user.id,
-      }),
+    const attachments = await copyMessageAttachments(sourceMessage);
+    const confirmed = await confirmIfSlotTaken(interaction, {
+      channelId: targetChannelId,
+      scheduledAt,
+      recurrenceDays,
+    });
+    if (!confirmed) return;
+
+    const res = await createAnnouncement({
+      guildId: interaction.guildId,
+      channelId: targetChannelId,
+      content,
+      embedsJson,
+      attachments,
+      scheduledAt: scheduledAt.toISOString(),
+      recurrenceDays,
+      createdById: interaction.user.id,
     });
     if (!res.ok) {
       const text = await res.text();
-      await interaction.editReply(
-        `Error al programar el anuncio: ${res.status} ${text}`
-      );
+      await interaction.editReply({
+        content: `Error al programar el anuncio: ${res.status} ${text}`,
+        embeds: [],
+        components: [],
+      });
       return;
     }
     const nextAt = scheduledAt.toLocaleString("es-AR", {
@@ -2325,15 +2328,23 @@ export async function handleAnunciar(
       dateStyle: "short",
       timeStyle: "short",
     });
-    await interaction.editReply(
-      recurrenceDays
+    await interaction.editReply({
+      content: recurrenceDays
         ? `Anuncio programado de forma recurrente. Próxima publicación: ${nextAt} (GMT-3).`
-        : `Anuncio programado para ${nextAt} (GMT-3).`
-    );
+        : `Anuncio programado para ${nextAt} (GMT-3).`,
+      embeds: [],
+      components: [],
+    });
   } catch (err) {
+    if (err instanceof AttachmentCopyError) {
+      await interaction.editReply(`No se programó el anuncio. ${err.message}`);
+      return;
+    }
     log.commands.error({ err, command: "anunciar", userId: interaction.user.id }, "anunciar schedule error");
-    await interaction.editReply(
-      "Error de conexión con la API al programar el anuncio."
-    );
+    await interaction.editReply({
+      content: "Error de conexión con la API al programar el anuncio.",
+      embeds: [],
+      components: [],
+    });
   }
 }

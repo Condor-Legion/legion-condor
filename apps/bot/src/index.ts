@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { ensureBotConfig, config } from "./config";
 import { setupReadyEvent } from "./events/ready";
 import { setupInteractionCreateEvent } from "./events/interactionCreate";
+import { discordRestOptions } from "./lib/discordRest";
 
 ensureBotConfig();
 
@@ -40,6 +41,7 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  rest: discordRestOptions,
 });
 
 setupReadyEvent(client);

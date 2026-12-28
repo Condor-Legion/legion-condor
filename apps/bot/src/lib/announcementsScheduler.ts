@@ -1,86 +1,114 @@
-import type { Client } from "discord.js";
 import type { APIEmbed } from "discord-api-types/v10";
-import { AttachmentBuilder } from "discord.js";
-import { config } from "../config";
+import type { Client, MessageCreateOptions } from "discord.js";
 import { log } from "../logger";
+import { loadAnnouncementFiles } from "./announcementAttachments";
+import { buildAnnouncementNonce, nextRecurrence } from "./announcementSchedule";
+import {
+  deleteAnnouncement,
+  fetchDueAnnouncements,
+  rescheduleAnnouncement,
+  type ScheduledAnnouncement,
+} from "./announcementsApi";
 
-async function fetchAttachmentFiles(
-  attachmentUrlsJson: string | null
-): Promise<AttachmentBuilder[]> {
-  if (!attachmentUrlsJson) return [];
-  let list: Array<{ url: string; name: string }>;
-  try {
-    list = JSON.parse(attachmentUrlsJson) as Array<{ url: string; name: string }>;
-  } catch {
-    return [];
-  }
-  const files: AttachmentBuilder[] = [];
-  for (const { url, name } of list) {
+const TICK_INTERVAL_MS = 60 * 1000;
+const RETRY_DELAY_MS = 15 * 60 * 1000;
+
+interface DeliveryState {
+  scheduledAt: string;
+  /** Ya salió en Discord: solo falta reprogramarlo o borrarlo. */
+  sent: boolean;
+  retryAt: number;
+}
+
+async function buildMessage(
+  client: Client,
+  announcement: ScheduledAnnouncement
+): Promise<MessageCreateOptions> {
+  const message: MessageCreateOptions = {
+    // Si Discord tarda y la librería reintenta, el nonce evita que se publique dos veces.
+    nonce: buildAnnouncementNonce(announcement.id, announcement.scheduledAt),
+    enforceNonce: true,
+  };
+  if (announcement.content) message.content = announcement.content;
+  if (announcement.embedsJson) {
     try {
-      const res = await fetch(url);
-      if (!res.ok) continue;
-      const buf = Buffer.from(await res.arrayBuffer());
-      files.push(new AttachmentBuilder(buf, { name: name || "attachment" }));
+      message.embeds = JSON.parse(announcement.embedsJson) as APIEmbed[];
     } catch {
-      // skip failed
+      // ignore invalid embeds
     }
   }
-  return files;
-}
-
-const GMT3_OFFSET_MS = 3 * 60 * 60 * 1000;
-
-function getDayInGmt3(d: Date): number {
-  const gmt3 = new Date(d.getTime() - GMT3_OFFSET_MS);
-  return gmt3.getUTCDay();
-}
-
-function getTimePartsInGmt3(d: Date): { hour: number; minute: number } {
-  const gmt3 = new Date(d.getTime() - GMT3_OFFSET_MS);
-  return {
-    hour: gmt3.getUTCHours(),
-    minute: gmt3.getUTCMinutes(),
-  };
-}
-
-function nextRecurrence(previous: Date, recurrenceDays: string): Date {
-  const days = recurrenceDays.split(",").map(Number);
-  const currentDay = getDayInGmt3(previous);
-  const { hour, minute } = getTimePartsInGmt3(previous);
-  const timePart = `${hour.toString().padStart(2, "0")}:${minute.toString().padStart(2, "0")}:00`;
-
-  const idx = days.indexOf(currentDay);
-  const nextIdx = idx < 0 ? 0 : (idx + 1) % days.length;
-  let daysToAdd = (days[nextIdx] - currentDay + 7) % 7;
-  if (daysToAdd === 0) daysToAdd = 7;
-
-  const next = new Date(previous.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
-  const nextStr = next.toLocaleDateString("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-  });
-  return new Date(`${nextStr}T${timePart}-03:00`);
+  const files = await loadAnnouncementFiles(client, announcement);
+  if (files.length > 0) message.files = files;
+  return message;
 }
 
 export function setupAnnouncementsScheduler(client: Client): void {
-  const intervalMs = 60 * 1000;
+  const deliveries = new Map<string, DeliveryState>();
   let isTickRunning = false;
 
-  async function deferAnnouncement(announcementId: string, minutesFromNow: number): Promise<void> {
-    const nextAt = new Date(Date.now() + minutesFromNow * 60 * 1000);
-    const patchRes = await fetch(`${config.apiUrl}/api/discord/announcements/${announcementId}`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        "x-bot-api-key": config.botApiKey,
-      },
-      body: JSON.stringify({ scheduledAt: nextAt.toISOString() }),
-    });
-    if (!patchRes.ok) {
-      const body = await patchRes.text().catch(() => "");
-      log.announcements.error(
-        { announcementId, status: patchRes.status, body },
-        "failed to defer announcement after processing issue"
+  async function processAnnouncement(announcement: ScheduledAnnouncement): Promise<void> {
+    let state = deliveries.get(announcement.id);
+    if (!state || state.scheduledAt !== announcement.scheduledAt) {
+      state = { scheduledAt: announcement.scheduledAt, sent: false, retryAt: 0 };
+      deliveries.set(announcement.id, state);
+    }
+    if (Date.now() < state.retryAt) return;
+
+    if (!state.sent) {
+      const channel = await client.channels.fetch(announcement.channelId).catch(() => null);
+      if (!channel?.isSendable() || channel.isDMBased()) {
+        log.announcements.warn(
+          { channelId: announcement.channelId, announcementId: announcement.id },
+          "announcement channel invalid or not found"
+        );
+        state.retryAt = Date.now() + RETRY_DELAY_MS;
+        return;
+      }
+      const message = await buildMessage(client, announcement);
+      const startedAt = Date.now();
+      const sentMessage = await channel.send(message);
+      state.sent = true;
+      log.announcements.info(
+        {
+          announcementId: announcement.id,
+          channelId: announcement.channelId,
+          messageId: sentMessage.id,
+          durationMs: Date.now() - startedAt,
+        },
+        "announcement sent"
       );
+    }
+
+    if (announcement.recurrenceDays) {
+      await rescheduleAnnouncement(
+        announcement.id,
+        nextRecurrence(new Date(announcement.scheduledAt), announcement.recurrenceDays, new Date())
+      );
+    } else {
+      await deleteAnnouncement(announcement.id, announcement.guildId);
+    }
+    deliveries.delete(announcement.id);
+  }
+
+  async function runTick(): Promise<void> {
+    const due = await fetchDueAnnouncements();
+    const dueIds = new Set(due.map(({ id }) => id));
+    for (const id of deliveries.keys()) {
+      if (!dueIds.has(id)) deliveries.delete(id);
+    }
+
+    for (const announcement of due) {
+      try {
+        await processAnnouncement(announcement);
+      } catch (err) {
+        const state = deliveries.get(announcement.id);
+        // Si ya se envió, se reintenta solo la reprogramación en el próximo tick.
+        if (state && !state.sent) state.retryAt = Date.now() + RETRY_DELAY_MS;
+        log.announcements.error(
+          { err, announcementId: announcement.id, sent: state?.sent ?? false },
+          "announcement processing error"
+        );
+      }
     }
   }
 
@@ -91,97 +119,11 @@ export function setupAnnouncementsScheduler(client: Client): void {
     }
     isTickRunning = true;
     try {
-      const res = await fetch(`${config.apiUrl}/api/discord/announcements/due`, {
-        headers: { "x-bot-api-key": config.botApiKey },
-      });
-      if (!res.ok) {
-        log.announcements.error(
-          { status: res.status },
-          "failed to fetch due announcements"
-        );
-        return;
-      }
-      const list = (await res.json()) as Array<{
-        id: string;
-        guildId: string;
-        channelId: string;
-        content: string;
-        embedsJson: string | null;
-        attachmentUrlsJson: string | null;
-        scheduledAt: string;
-        recurrenceDays: string | null;
-      }>;
-
-      for (const ann of list) {
-        try {
-          const channel = await client.channels.fetch(ann.channelId).catch(() => null);
-          if (!channel?.isTextBased() || channel.isDMBased()) {
-            log.announcements.warn(
-              { channelId: ann.channelId, announcementId: ann.id },
-              "announcement channel invalid or not found"
-            );
-            await deferAnnouncement(ann.id, 15);
-            continue;
-          }
-          const files = await fetchAttachmentFiles(ann.attachmentUrlsJson ?? null);
-          const payload: {
-            content?: string;
-            embeds?: APIEmbed[];
-            files?: AttachmentBuilder[];
-          } = {};
-          if (ann.content) payload.content = ann.content;
-          if (ann.embedsJson) {
-            try {
-              payload.embeds = JSON.parse(ann.embedsJson) as APIEmbed[];
-            } catch {
-              // ignore invalid embeds
-            }
-          }
-          if (files.length > 0) payload.files = files;
-          await channel.send(payload);
-
-          if (ann.recurrenceDays) {
-            const previous = new Date(ann.scheduledAt);
-            const nextAt = nextRecurrence(previous, ann.recurrenceDays);
-            const patchRes = await fetch(`${config.apiUrl}/api/discord/announcements/${ann.id}`, {
-              method: "PATCH",
-              headers: {
-                "Content-Type": "application/json",
-                "x-bot-api-key": config.botApiKey,
-              },
-              body: JSON.stringify({ scheduledAt: nextAt.toISOString() }),
-            });
-            if (!patchRes.ok) {
-              const body = await patchRes.text().catch(() => "");
-              log.announcements.error(
-                { announcementId: ann.id, status: patchRes.status, body },
-                "announcement sent but failed to reschedule recurrence"
-              );
-              await deferAnnouncement(ann.id, 15);
-            }
-          } else {
-            const deleteRes = await fetch(`${config.apiUrl}/api/discord/announcements/${ann.id}`, {
-              method: "DELETE",
-              headers: { "x-bot-api-key": config.botApiKey },
-            });
-            if (!deleteRes.ok) {
-              const body = await deleteRes.text().catch(() => "");
-              log.announcements.error(
-                { announcementId: ann.id, status: deleteRes.status, body },
-                "announcement sent but failed to delete one-time schedule"
-              );
-              await deferAnnouncement(ann.id, 15);
-            }
-          }
-        } catch (err) {
-          log.announcements.error({ err, announcementId: ann.id }, "announcement processing error");
-          await deferAnnouncement(ann.id, 15);
-        }
-      }
+      await runTick();
     } catch (err) {
       log.announcements.error({ err }, "failed to fetch due announcements");
     } finally {
       isTickRunning = false;
     }
-  }, intervalMs);
+  }, TICK_INTERVAL_MS);
 }

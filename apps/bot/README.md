@@ -64,6 +64,17 @@ Opciones:
 - `dias`: eventos dentro de los ultimos N dias.
 - Usar solo una de las dos.
 
+### `/anunciar` (admin)
+Copia un mensaje y lo publica al instante o programado (`hora` con `fecha` o `dias_semana`).
+- Los adjuntos (hasta 10 MB cada uno, 25 MB en total) se guardan en la base al programar.
+- Si ya hay un anuncio en el mismo canal y horario, pide confirmacion.
+
+### `/anuncios-programados` (admin)
+Lista los anuncios programados: dias, hora, canal, proximo envio, autor y extracto.
+
+### `/borrar-anuncio` (admin)
+Borra un anuncio programado. Se elige de una lista y pide confirmacion.
+
 ### `/gulag` (admin)
 Evalua estado Gulag con la regla:
 - Si pasaron `N` dias o mas desde su ultimo evento jugado, entra en Gulag.

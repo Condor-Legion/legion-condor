@@ -442,7 +442,8 @@ model ScheduledAnnouncement {
   channelId        String
   content          String    @default("")
   embedsJson       String?
-  attachmentUrlsJson String?  // [{ url, name }] para reenviar adjuntos al publicar
+  attachmentUrlsJson String?  // Legado: [{ url, name }] con URLs de Discord que vencen. Los nuevos usan attachments.
+  attachments      ScheduledAnnouncementAttachment[]
   scheduledAt      DateTime
   recurrenceDays   String?   // 0=Dom, 1=Lun, ..., 6=Sab (comma-separated)
   createdById      String?
@@ -450,6 +451,17 @@ model ScheduledAnnouncement {
 
   @@index([scheduledAt])
   @@index([guildId])
+}
+
+model ScheduledAnnouncementAttachment {
+  id             String                @id @default(cuid())
+  announcementId String
+  position       Int
+  name           String
+  data           Bytes
+  announcement   ScheduledAnnouncement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+
+  @@index([announcementId])
 }
 
 model TemporaryDiscordRoleGrant {
