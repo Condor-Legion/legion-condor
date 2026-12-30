@@ -145,7 +145,7 @@ services:
       dockerfile: deploy-listener/Dockerfile
     environment:
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
-      REPO_DIR: /repo
+      REPO_DIR: ${REPO_PATH:-/repo}
       PORT: 9000
       NODE_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -154,7 +154,8 @@ services:
       LOG_ENABLE_DOMAIN_START: ${LOG_ENABLE_DOMAIN_START:-true}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - "${REPO_PATH:-.}:/repo"
+      # misma ruta adentro y afuera: los bind mounts relativos (ej. alloy) los resuelve el host
+      - "${REPO_PATH:-.}:${REPO_PATH:-/repo}"
     ports:
       - "9000:9000"
     logging:
@@ -180,7 +181,6 @@ services:
     depends_on:
       - api
       - bot
-      - deploy-listener
     restart: unless-stopped
 
 volumes:

@@ -14,7 +14,7 @@ En la VPS (en tu `.env` de producción o en el entorno donde corra `docker compo
 
 - **`GITHUB_WEBHOOK_SECRET`**: secret usado para firmar el webhook (GitHub) y verificarlo (listener). Debe ser un valor aleatorio fuerte.
 - **`REPO_PATH`**: ruta en el host al repo clonado. Ejemplo: `/home/usuario/legion-condor`.
-  - En `docker-compose.yml` se monta como `${REPO_PATH}:/repo`.
+  - Se monta en el listener con **la misma ruta** que en el host, para que los bind mounts relativos (ej. la config de Alloy) apunten a archivos que existen. Tiene que ser una ruta absoluta.
 
 ## Levantar el listener en la VPS
 
@@ -50,7 +50,12 @@ El listener recolecta todas las rutas tocadas en el push y mapea:
 - `packages/shared/**` → `bot`, `api`, `web`
 - Archivos de raíz que suelen afectar el build/runtime (ej. `docker-compose.yml`, `pnpm-lock.yaml`, `tsconfig.base.json`) → `bot`, `api`, `web`
 
-Si no detecta servicios afectados, responde OK y no ejecuta nada.
+- `deploy-listener/**` → `deploy-listener`
+- Solo `docker-compose.yml` → todos los servicios, sin build
+
+Si no detecta servicios afectados, solo hace `git pull`.
+
+El listener nunca se recrea a sí mismo durante el deploy: `scripts/deploy.sh` lo actualiza al final desde un contenedor auxiliar.
 
 ## Logs / troubleshooting
 

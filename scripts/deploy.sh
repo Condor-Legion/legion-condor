@@ -24,6 +24,24 @@ bake_build_services() {
   docker buildx bake -f docker-compose.yml "$@"
 }
 
+# El listener ejecuta este script: si se recreara a si mismo, cortaria el deploy
+# a la mitad. Se actualiza al final, desde un contenedor auxiliar.
+# Si su configuracion y su imagen no cambiaron, no hace nada.
+update_listener() {
+  if [ "$REPO_DIR" = "/repo" ]; then
+    echo "REPO_PATH no esta definido: deploy-listener no se actualiza solo." >&2
+    return 0
+  fi
+  docker run -d --rm \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v "$REPO_DIR:$REPO_DIR" \
+    -w "$REPO_DIR" \
+    --entrypoint sh \
+    legion-condor-deploy-listener \
+    -c 'sleep 5; docker compose up -d --no-deps --no-build deploy-listener' >/dev/null
+  echo "deploy.sh: actualizacion de deploy-listener programada"
+}
+
 cd "$REPO_DIR"
 
 if command -v git >/dev/null 2>&1; then
@@ -70,30 +88,39 @@ echo "deploy.sh: servicios a desplegar:"
 echo "$dedup_services"
 
 if echo "$dedup_services" | grep -qx "all" 2>/dev/null; then
+  other_services="$(docker compose config --services | grep -vx deploy-listener)"
   if [ "$NO_BUILD" -eq 1 ]; then
-    compose_up_without_build
+    compose_up_without_build --no-build $other_services
+  elif docker buildx version >/dev/null 2>&1; then
+    bake_build_services api bot web deploy-listener
+    docker compose up -d --no-build $other_services
   else
-    if docker buildx version >/dev/null 2>&1; then
-      bake_build_services api bot web deploy-listener
-      docker compose up -d --no-build
-    else
-      compose_up_with_build
-    fi
+    docker compose build deploy-listener
+    compose_up_with_build $other_services
   fi
+  update_listener
   echo "deploy.sh: despliegue completado para: all"
   exit 0
+fi
+
+# deploy-listener se construye con los demas, pero se levanta aparte
+listener=0
+if echo "$dedup_services" | grep -qx "deploy-listener"; then
+  listener=1
 fi
 
 services_args=""
 while IFS= read -r svc; do
   [ -n "$svc" ] || continue
+  [ "$svc" != "deploy-listener" ] || continue
   services_args="${services_args}${services_args:+ }${svc}"
 done <<EOF
 $dedup_services
 EOF
 
+# Sin servicios, "docker compose up" levantaria todo: por eso se chequea services_args
 if [ "$NO_BUILD" -eq 1 ]; then
-  compose_up_without_build $services_args
+  [ -z "$services_args" ] || compose_up_without_build $services_args
 else
   build_targets=""
   while IFS= read -r svc; do
@@ -110,10 +137,15 @@ EOF
   if [ -n "$build_targets" ] && docker buildx version >/dev/null 2>&1; then
     # Build desacoplado + up sin build reduce tiempo y evita rebuild innecesario.
     bake_build_services $build_targets
-    docker compose up -d --no-build $services_args
+    [ -z "$services_args" ] || docker compose up -d --no-build $services_args
   else
-    compose_up_with_build $services_args
+    [ "$listener" -eq 0 ] || docker compose build deploy-listener
+    [ -z "$services_args" ] || compose_up_with_build $services_args
   fi
+fi
+
+if [ "$listener" -eq 1 ]; then
+  update_listener
 fi
 
 echo "deploy.sh: despliegue completado para servicios:"
